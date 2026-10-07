@@ -738,6 +738,7 @@ def selfcal_subflow(
         for coarse_chan in ms_coarse_chans:
             coarse_chans.append(coarse_chan)
     try:
+        selfcal_leakage = []  # stays empty when polarisation calibration is off
         ###################################################
         # Checking if selfcal tables already exist or not
         ###################################################
