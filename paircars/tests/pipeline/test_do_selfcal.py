@@ -468,6 +468,86 @@ def test_main_selfcal(
 
 
 @pytest.mark.parametrize(
+    "disks, pol_msgs, markers, totals",
+    [
+        # No disk in any ms: solutions are not applied
+        ([False, False], [0, 0], ["skipped", "skipped"], (0, 0, 2)),
+        # No disk, and self-calibration of the second ms failed
+        ([False, False], [0, 1], ["skipped", "failed"], (0, 1, 1)),
+        # Disk in one or in all ms: solutions are applied
+        ([True, False], [0, 0], ["succeed", "succeed"], (2, 0, 0)),
+        ([True, True], [0, 1], ["succeed", "failed"], (1, 1, 0)),
+    ],
+)
+def test_main_reports_skipped_polselfcal(tmp_path, disks, pol_msgs, markers, totals):
+    module = "paircars.pipeline.do_selfcal"
+    workdir = tmp_path / "work"
+    caldir = tmp_path / "caltables"
+    caldir.mkdir()
+    for name in ("g.cal", "d.cal", "l.npy"):
+        (tmp_path / name).touch()
+    gcal, dcal, leakage = (str(tmp_path / n) for n in ("g.cal", "d.cal", "l.npy"))
+    mslist = [str(tmp_path / f"{i}.ms") for i in range(2)]
+    client = MagicMock()
+    client.compute.side_effect = lambda tasks: tasks
+    client.gather.side_effect = lambda tasks: tasks
+    logger = MagicMock()
+    cwd = os.getcwd()
+
+    def intselfcal(msname, **kwargs):
+        return 0, msname, [gcal], disks[mslist.index(msname)], 100.0
+
+    def polselfcal(msname, **kwargs):
+        return pol_msgs[mslist.index(msname)], msname, dcal, leakage, 100.0
+
+    metadata = {"Channel 0 frequency (MHz)": 88.0}
+    try:
+        with (
+            patch(f"{module}.delayed", side_effect=lambda func: func),
+            patch(f"{module}.do_selfcal", side_effect=intselfcal),
+            patch(f"{module}.do_polselfcal", side_effect=polselfcal),
+            patch(f"{module}.get_logger_safe", return_value=logger),
+            patch(f"{module}.check_udocker_container", return_value=True),
+            patch(f"{module}.fits.getheader", return_value={"GPSTIME": 1}),
+            patch(f"{module}.get_unflagged_antennas", return_value=(["a"], [0.1])),
+            patch(f"{module}.msmetadata"),
+            patch(f"{module}.check_datacolumn_valid", return_value=True),
+            patch(f"{module}.get_MWA_OBSID", return_value=1),
+            patch(
+                f"{module}.get_MWA_coarse_chan",
+                side_effect=lambda ms: [mslist.index(ms)],
+            ),
+            patch(f"{module}.get_caltable_metadata", return_value=metadata),
+            patch(f"{module}.get_quartical_table_metadata", return_value=metadata),
+            patch(f"{module}.leakage_fitting", return_value=([], [], [])),
+            patch(f"{module}.clean_shutdown"),
+            patch(f"{module}.drop_cache"),
+        ):
+            result = main(
+                mslist=",".join(mslist),
+                metafits="mock.metafits",
+                workdir=str(workdir),
+                caldir=str(caldir),
+                dask_client=client,
+            )
+    finally:
+        os.chdir(cwd)
+
+    succeeded, failed, skipped = totals
+    assert result[0] == 0
+    assert result[3:5] == (succeeded, failed)
+    found = sorted(f.name for f in workdir.glob(".polselfcal_*"))
+    assert found == sorted(f".polselfcal_{m}_{i}.ms" for i, m in enumerate(markers))
+    # Solutions are stored, and so applied later, only for the successful ones
+    assert bool(list(caldir.glob("*.dcal"))) == (succeeded > 0)
+    messages = [call.args[0] for call in logger.info.call_args_list]
+    assert (
+        "Total skipped polarisation self-calibration (solutions not applied): "
+        f"{skipped}" in messages
+    )
+
+
+@pytest.mark.parametrize(
     "argv, should_exit",
     [
         (["prog.py"], True),  # No args → help

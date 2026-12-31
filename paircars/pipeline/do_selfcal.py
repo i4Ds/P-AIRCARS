@@ -1816,6 +1816,7 @@ def main(
         failed_intselfcal = 0
         succeed_polselfcal = 0
         failed_polselfcal = 0
+        skipped_polselfcal = 0
         gcal_list = []
         bpass_list = []
         int_DR_list = []
@@ -2006,6 +2007,26 @@ def main(
                     polcal_mslist.append(ms)
                 logger.info("Starting all polarisation self-calibration.\n")
                 results = list(dask_client.gather(dask_client.compute(tasks)))
+
+                #####################################################
+                # Without any detected disk, solutions are not applied
+                #####################################################
+                for i in range(len(results)):
+                    pol_msg = results[i][0]
+                    ms_base = os.path.basename(polcal_mslist[i])
+                    os.system(f"rm -rf {workdir}/.polselfcal_*_{ms_base}")
+                    if pol_msg != 0:
+                        logger.error(
+                            f"Polarisation self-calibration was not successful for ms: {polcal_mslist[i]}."
+                        )
+                        os.system(f"touch {workdir}/.polselfcal_failed_{ms_base}")
+                        failed_polselfcal += 1
+                    else:
+                        logger.warning(
+                            f"Polarisation self-calibration solutions are not applied for ms: {polcal_mslist[i]}, because quiet sun disk is not detected in any of the measurement set."
+                        )
+                        os.system(f"touch {workdir}/.polselfcal_skipped_{ms_base}")
+                        skipped_polselfcal += 1
             else:
                 tasks = []
                 for i in range(len(disk_detected_ms)):
@@ -2250,6 +2271,9 @@ def main(
             )
             logger.info(
                 f"Total failed polarisation self-calibration: {failed_polselfcal}"
+            )
+            logger.info(
+                f"Total skipped polarisation self-calibration (solutions not applied): {skipped_polselfcal}"
             )
             pol_succeed, pol_failed = succeed_polselfcal, failed_polselfcal
         if succeed_intselfcal == 0:
